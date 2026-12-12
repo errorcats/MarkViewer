@@ -67,7 +67,7 @@ jobs:
               with (bundle / "Info.plist").open("rb") as plist_file:
                   info = plistlib.load(plist_file)
               executable = bundle / info["CFBundleExecutable"]
-              subprocess.run(["lipo", "-verify_arch", "arm64", str(executable)], check=True)
+              subprocess.run(["lipo", str(executable), "-verify_arch", "arm64"], check=True)
               minimum = tuple(int(part) for part in info["MinimumOSVersion"].split("."))
               if minimum > (12, 5):
                   raise SystemExit(f"{bundle.name} MinimumOSVersion {info['MinimumOSVersion']} exceeds 12.5")
