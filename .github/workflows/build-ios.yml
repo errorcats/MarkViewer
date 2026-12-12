@@ -1,0 +1,88 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16.4
+        run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+
+      - name: Install CocoaPods
+        run: sudo gem install cocoapods -v 1.16.2 --no-document
+
+      - name: Install pods
+        run: pod install
+
+      - name: Archive unsigned arm64 app
+        run: >-
+          xcodebuild
+          -workspace "Mark Viewer.xcworkspace"
+          -scheme "Mark Viewer"
+          -configuration Release
+          -destination "generic/platform=iOS"
+          -archivePath "$RUNNER_TEMP/MarkViewer.xcarchive"
+          archive
+          ARCHS=arm64
+          ONLY_ACTIVE_ARCH=NO
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+
+      - name: Package and verify IPA
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import plistlib
+          import os
+          import shutil
+          import subprocess
+          import zipfile
+
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          archive_app = runner_temp / "MarkViewer.xcarchive/Products/Applications/Mark Viewer.app"
+          if not archive_app.is_dir():
+              raise SystemExit(f"Archived app not found: {archive_app}")
+
+          ipa = runner_temp / "MarkViewer.ipa"
+          payload = runner_temp / "Payload"
+          shutil.rmtree(payload, ignore_errors=True)
+          payload.mkdir()
+          app = payload / archive_app.name
+          shutil.copytree(archive_app, app)
+
+          bundles = [app, *app.glob("PlugIns/*.appex")]
+          if len(bundles) < 2:
+              raise SystemExit("Expected the Thumbnail app extension in the archived app")
+
+          for bundle in bundles:
+              with (bundle / "Info.plist").open("rb") as plist_file:
+                  info = plistlib.load(plist_file)
+              executable = bundle / info["CFBundleExecutable"]
+              subprocess.run(["lipo", "-verify_arch", "arm64", str(executable)], check=True)
+              minimum = tuple(int(part) for part in info["MinimumOSVersion"].split("."))
+              if minimum > (12, 5):
+                  raise SystemExit(f"{bundle.name} MinimumOSVersion {info['MinimumOSVersion']} exceeds 12.5")
+              print(f"Verified {bundle.name}: arm64, MinimumOSVersion {info['MinimumOSVersion']}")
+
+          with zipfile.ZipFile(ipa, "w", compression=zipfile.ZIP_DEFLATED) as package:
+              for path in payload.rglob("*"):
+                  if path.is_file():
+                      package.write(path, path.relative_to(payload.parent))
+          print(f"Created {ipa}")
+          PY
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarkViewer-iOS-arm64
+          path: ${{ runner.temp }}/MarkViewer.ipa
+          if-no-files-found: error
